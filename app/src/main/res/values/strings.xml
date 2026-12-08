@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">平板遥控语音</string>
+    <string name="isolation_description">平板遥控语音在网易 UU 远程处于前台时，吞掉已配对小米蓝牙遥控器的 HID 按键（尤其是语音键 F5），避免这些键被 UU 转发到 Mac。它只读取前台应用的包名，不读取屏幕文字，也不使用平板自带麦克风。</string>
+    <string name="channel_name">遥控器麦克风</string>
+    <string name="channel_description">按住遥控器语音键时，把声音送到同一局域网里的 Mac。</string>
+    <string name="notification_title">平板遥控语音</string>
+    <string name="notification_text">正在监听小米遥控器麦克风</string>
+    <string name="notification_stop">停止</string>
+</resources>

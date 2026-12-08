@@ -1,0 +1,53 @@
+# Gradle and Android build outputs
+.gradle/
+build/
+local.properties
+.cxx/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# A release binary may be added under releases/ on purpose.
+# Source is the default. Do not drop debug APKs in the tree.
+!releases/*.apk
+!releases/*.aab
+
+# SwiftPM / Xcode
+mac/.build/
+mac/.swiftpm/
+.swiftpm/
+.build/
+*.app/
+DerivedData/
+
+# IDE and OS
+.idea/
+*.iml
+.DS_Store
+
+# Secrets, keystores, and machine-local config.
+# Tokens and PINs stay in the environment or the app UI, never in git.
+.env
+.env.*
+*.env
+relay-token
+**/relay-token
+*.token
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.ks
+secrets/
+private/
+
+# Logs and local preference dumps
+*.log
+*.prefs
+tablet_remote_voice.xml
+hs_err_pid*
+replay_pid*

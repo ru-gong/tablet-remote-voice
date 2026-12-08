@@ -1,0 +1,59 @@
+Tablet Remote Voice（平板遥控语音）
+Copyright (C) 2026 Eric (GitHub @ru-gong) and contributors
+
+Licensed under GPL-3.0-only. See LICENSE. There is no “or later” grant.
+
+This program reimplements ideas from the following GPL-3.0-only works.
+It does not copy their binaries, bundle identifiers, icons, installers,
+or product names as its own identity.
+
+1. OpenRemoteAssistant
+   https://github.com/ru-gong/OpenRemoteAssistant
+   Copyright (C) 2026 OpenRemoteAssistant contributors
+   License: GPL-3.0-only
+
+   Used as the measured reference for:
+   - RC003-MS strict identity (manufacturer MIOM, model RC003, hardware V2.0,
+     firmware 2671, software A.7.0.6, PnP source 1 / vendor 0x2717 /
+     product 0x32B8 / version 0x00A4)
+   - Google ATVV GATT service AB5E0001-5A21-4F05-BC7D-AF01F617B664 and the
+     transmit / audio / control characteristics
+   - GET_CAPS 0x0A 01 00 00 03 03, MIC_OPEN 0x0C 00, MIC_CLOSE 0x0D <session>
+   - The two observed 9-byte capability replies for 16 kHz, codec 2,
+     120-byte IMA/DVI ADPCM frames
+   - The hold state machine (button 0x08, START 0x04, release 0x00) and the
+     requirement that both notifications are confirmed before GET_CAPS
+   - High-nibble-first IMA ADPCM step/index tables and predictor clamping
+   - Audio sync header 0x0A with a big-endian predictor and a step index
+   - Virtual device names 「遥控器麦克风」 and 「遥控器麦克风（内部输出）」,
+     UIDs OpenRemoteAudio_UID and OpenRemoteAudio_2_UID, and the rule that
+     playback goes to the hidden output and never becomes the system default
+
+   OpenRemoteAssistant documents that its ATVV protocol and IMA decoder were
+   adapted from nijez/open-voice-bridge, reference revision
+   1796b149f752ff2d2fa82fd818f8a5a2bc60802a, and that its Typeless tap timing
+   was adapted from HD838A/remote-mic-app commit
+   9e019112fc88534004641499b0b1efc50b491e5e
+   (Copyright (C) 2026 SayAll contributors, GPL-3.0-only).
+
+2. The cue-wait / pre-roll / silence-tail shape of a Typeless session in this
+   repository is a new press-to-start and press-to-stop controller. The Mac
+   receiver 0.1.16 posts Right Option only (kVK_RightOption / 0x3D, flagged
+   with NX_DEVICERALTKEYMASK). It does not synthesize Control+Option+Shift+F19
+   or the Fn tap used by OpenRemoteAssistant. The shared Kotlin protocol file
+   still describes the earlier Control+Option+Shift+F19 chord; that text is
+   not what the checked-in Mac injector posts. The idea of holding a bounded
+   pre-roll until the opening key finishes, then draining a short tail before
+   the closing key, comes from that GPL-3.0-only session controller.
+
+Firmware A.7.0.7 is intentionally not accepted. OpenRemoteAssistant 0.2.10
+rejects it; see https://github.com/ru-gong/OpenRemoteAssistant/issues/1.
+This project detects that exact tuple and says so. A diagnostic switch can
+open the microphone only while the UI keeps the “未验证” label.
+
+This project does not vendor the OpenRemoteAudio driver, BlackHole, or any
+virtual-cable installer. When OpenRemoteAudio.driver is already installed,
+the Mac receiver writes to its hidden output and does not change the system
+default input or output. BlackHole 2ch is only a code path for a device that
+is already present. This repository does not document installing it, and it
+must not be set as the system default input or output.
