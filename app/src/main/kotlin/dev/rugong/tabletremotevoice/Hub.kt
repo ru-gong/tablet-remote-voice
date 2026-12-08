@@ -22,6 +22,15 @@ object Hub {
         val foreground: String = "前台应用：还没看到。",
         val lastKey: String = "还没有看到按键。",
         val diagnostic: Boolean = false,
+        val atvvBlocked: Boolean = false,
+        val shellReady: Boolean = false,
+        val tabletMicFallback: Boolean = false,
+        val mappingEnabled: Boolean = false,
+        val activeScheme: String = "方向与确认",
+        val schemeNames: List<String> = listOf("方向与确认"),
+        val selectedButton: String = "ok",
+        val bindingLine: String = "确认：Return ↩",
+        val capturingShortcut: Boolean = false,
         val choices: List<Choice> = emptyList(),
         val log: List<String> = emptyList(),
     )
@@ -31,6 +40,19 @@ object Hub {
 
     @Volatile
     var boundAddress: String? = null
+
+    @Volatile
+    var atvvReady: Boolean = false
+
+    @Volatile
+    var shellReady: Boolean = false
+
+    @Volatile
+    var mappingEnabled: Boolean = false
+
+    @Volatile
+    var mappingBindings: Map<dev.rugong.tabletremotevoice.protocol.RemoteButton, dev.rugong.tabletremotevoice.protocol.MappingAction> =
+        dev.rugong.tabletremotevoice.protocol.MappingDefaults.bindings()
 
     fun update(block: State.() -> State) {
         state.value = state.value.block()
@@ -77,6 +99,13 @@ object Prefs {
         certSha256 = prefs(context).getString("relay_pin", "").orEmpty(),
     )
 
+    fun tabletMicFallback(context: Context): Boolean = prefs(context).getBoolean("tablet_mic_fallback", false)
+
+    fun setTabletMicFallback(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("tablet_mic_fallback", enabled).apply()
+        Hub.update { copy(tabletMicFallback = enabled) }
+    }
+
     fun setRelay(context: Context, host: String, port: String, token: String, pin: String) {
         val parsed = port.toIntOrNull() ?: RelayCodec.DEFAULT_PORT
         prefs(context).edit()
@@ -108,4 +137,18 @@ object Prefs {
 
 object HubIsolation {
     const val UU = "com.netease.uuremote"
+}
+
+object MappingBus {
+    @Volatile
+    var handler: ((List<dev.rugong.tabletremotevoice.protocol.MappedEvent>) -> Unit)? = null
+}
+
+object VoiceKeyBus {
+    @Volatile
+    var handler: ((Boolean) -> Unit)? = null
+
+    fun voiceKey(down: Boolean) {
+        handler?.invoke(down)
+    }
 }

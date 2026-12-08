@@ -10,10 +10,17 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import dev.rugong.tabletremotevoice.Hub
 import dev.rugong.tabletremotevoice.HubIsolation
+import dev.rugong.tabletremotevoice.MappingBus
+import dev.rugong.tabletremotevoice.MappingStore
 import dev.rugong.tabletremotevoice.Prefs
+import dev.rugong.tabletremotevoice.VoiceKeyBus
 import dev.rugong.tabletremotevoice.protocol.HidMatch
 import dev.rugong.tabletremotevoice.protocol.HidPolicy
 import dev.rugong.tabletremotevoice.protocol.Rc003Profile
+import dev.rugong.tabletremotevoice.protocol.ConfirmEnter
+import dev.rugong.tabletremotevoice.protocol.RemoteButton
+import dev.rugong.tabletremotevoice.protocol.TalkEdge
+import dev.rugong.tabletremotevoice.protocol.VoiceInput
 
 class RemoteKeyIsolationService : AccessibilityService() {
     private var lastForeground: String? = null
@@ -60,13 +67,40 @@ class RemoteKeyIsolationService : AccessibilityService() {
             Hub.update { copy(foreground = "前台应用：$foreground") }
         }
         val watched = setOf(HubIsolation.UU) + Prefs.extraPackages(this)
-        val consume = HidPolicy.shouldConsume(
+        val button = RemoteButton.fromAndroidKey(event.keyCode)
+        val fromThisRemote = match == HidMatch.EXACT || match == HidMatch.ADDRESS
+        val confirm = if (fromThisRemote) {
+            ConfirmEnter.event(event.keyCode, event.action == KeyEvent.ACTION_UP, event.repeatCount)
+        } else {
+            null
+        }
+        if (confirm != null) MappingBus.handler?.invoke(listOf(confirm))
+        val forward = Hub.mappingEnabled &&
+            button != null &&
+            button != RemoteButton.OK &&
+            button.forwards &&
+            fromThisRemote &&
+            event.repeatCount == 0
+        if (forward) {
+            val events = MappingStore.edge(button, event.action != KeyEvent.ACTION_UP)
+            if (events.isNotEmpty()) MappingBus.handler?.invoke(events)
+        }
+        val consume = confirm != null || fromThisRemote && button == RemoteButton.OK || forward || HidPolicy.shouldConsume(
             match = match,
             keyCode = event.keyCode,
             foregroundPackages = setOfNotNull(foreground),
             voiceHoldActive = Hub.voiceHold.get(),
             watchedPackages = watched,
         )
+        val edge = VoiceInput.talkEdge(
+            keyCode = event.keyCode,
+            keyUp = event.action == KeyEvent.ACTION_UP,
+            repeatCount = event.repeatCount,
+            fromRemote = match != HidMatch.UNRELATED,
+            source = VoiceInput.source(Hub.atvvReady || Hub.shellReady, Prefs.tabletMicFallback(this)),
+        )
+        if (edge == TalkEdge.START) VoiceKeyBus.voiceKey(true)
+        if (edge == TalkEdge.STOP) VoiceKeyBus.voiceKey(false)
         val action = if (event.action == KeyEvent.ACTION_UP) "松开" else "按下"
         Hub.update {
             copy(

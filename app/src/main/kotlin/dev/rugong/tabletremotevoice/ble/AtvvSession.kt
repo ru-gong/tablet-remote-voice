@@ -12,7 +12,10 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import dev.rugong.tabletremotevoice.protocol.Atvv
+import dev.rugong.tabletremotevoice.protocol.AtvvSubscribe
 import dev.rugong.tabletremotevoice.protocol.EarlyAudioBuffer
 import dev.rugong.tabletremotevoice.protocol.IdentityDecision
 import dev.rugong.tabletremotevoice.protocol.PnpIdentity
@@ -35,6 +38,7 @@ class AtvvSession(
         fun onStatus(text: String)
         fun onIdentity(identity: RemoteIdentity, decision: IdentityDecision)
         fun onReady()
+        fun onAtvvUnavailable()
         fun onAction(action: VoiceHoldAction)
         fun onPcm(samples: ShortArray)
     }
@@ -54,11 +58,14 @@ class AtvvSession(
     private var early = EarlyAudioBuffer()
     private var ready = false
     private var closed = false
+    private var subscribeAttempt = 0
+    private var refreshing = false
+    private val main = Handler(Looper.getMainLooper())
 
     @SuppressLint("MissingPermission")
     fun start() {
         listener.onStatus("正在连接 ${device.name ?: device.address} …")
-        gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+        openGatt()
     }
 
     @SuppressLint("MissingPermission")
@@ -84,39 +91,57 @@ class AtvvSession(
     private inner class Callback : BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                listener.onStatus("蓝牙已连接，正在读取 RC003 身份。")
-                gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
-                gatt.requestMtu(185)
-                gatt.discoverServices()
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                listener.onStatus(if (status == 0) "遥控器已断开。" else "蓝牙断开，状态 $status。")
+            try {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    refreshing = false
+                    listener.onStatus("蓝牙已连接，正在读取 RC003 身份。")
+                    gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                    gatt.requestMtu(185)
+                    gatt.discoverServices()
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED && refreshing && !closed) {
+                    try {
+                        gatt.close()
+                    } catch (_: Exception) {
+                    }
+                    this@AtvvSession.gatt = null
+                    handshake = VoiceHandshake(audioEnabled = true)
+                    reads.clear()
+                    openGatt()
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    listener.onStatus(if (status == 0) "遥控器已断开。" else "蓝牙断开，状态 $status。")
+                }
+            } catch (ex: Exception) {
+                reportCallbackFailure(ex)
             }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                listener.onStatus("服务发现失败（$status）。")
-                return
-            }
-            val dis = gatt.getService(DIS) 
-            if (dis == null) {
-                listener.onStatus("没有 Device Information Service，已停止。")
-                return
-            }
-            val atvv = gatt.getService(ATVV)
-            transmit = atvv?.getCharacteristic(TX)
-            control = atvv?.getCharacteristic(CTL)
-            audio = atvv?.getCharacteristic(AUDIO)
-            reads.clear()
-            listOf(MANUFACTURER, MODEL, HARDWARE, FIRMWARE, SOFTWARE, PNP).forEach { uuid ->
-                if (dis.getCharacteristic(uuid) == null) {
-                    listener.onStatus("缺少身份特征 $uuid，已停止。")
+            try {
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    listener.onStatus("服务发现失败（$status）。")
                     return
                 }
-                reads.add(uuid)
+                val dis = gatt.getService(DIS)
+                if (dis == null) {
+                    listener.onStatus("没有 Device Information Service，已停止。")
+                    return
+                }
+                val atvv = gatt.getService(ATVV)
+                transmit = atvv?.getCharacteristic(TX)
+                control = atvv?.getCharacteristic(CTL)
+                audio = atvv?.getCharacteristic(AUDIO)
+                reads.clear()
+                listOf(MANUFACTURER, MODEL, HARDWARE, FIRMWARE, SOFTWARE, PNP).forEach { uuid ->
+                    if (dis.getCharacteristic(uuid) == null) {
+                        listener.onStatus("缺少身份特征 $uuid，已停止。")
+                        return
+                    }
+                    reads.add(uuid)
+                }
+                readNext(gatt)
+            } catch (ex: Exception) {
+                reportCallbackFailure(ex)
             }
-            readNext(gatt)
         }
 
         override fun onCharacteristicRead(
@@ -141,23 +166,27 @@ class AtvvSession(
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                listener.onStatus("订阅语音通知失败（$status）。")
-                return
-            }
-            val uuid = descriptor.characteristic.uuid
-            val channel = when (uuid) {
-                CTL -> VoiceHandshake.Channel.CONTROL
-                AUDIO -> VoiceHandshake.Channel.AUDIO
-                else -> return
-            }
-            val requestCaps = synchronized(lock) { handshake.confirm(channel) }
-            if (requestCaps) {
-                submit(Atvv.GET_CAPS)
-            } else if (channel == VoiceHandshake.Channel.CONTROL) {
-                val audioChar = audio
-                if (audioChar == null) listener.onStatus("没有音频特征。")
-                else enableNotify(gatt, audioChar)
+            try {
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    listener.onStatus("订阅语音通知失败（$status）。")
+                    return
+                }
+                val uuid = descriptor.characteristic.uuid
+                val channel = when (uuid) {
+                    CTL -> VoiceHandshake.Channel.CONTROL
+                    AUDIO -> VoiceHandshake.Channel.AUDIO
+                    else -> return
+                }
+                val requestCaps = synchronized(lock) { handshake.confirm(channel) }
+                if (requestCaps) {
+                    submit(Atvv.GET_CAPS)
+                } else if (channel == VoiceHandshake.Channel.CONTROL) {
+                    val audioChar = audio
+                    if (audioChar == null) listener.onStatus("没有音频特征。")
+                    else enableNotify(gatt, audioChar)
+                }
+            } catch (ex: Exception) {
+                reportCallbackFailure(ex)
             }
         }
 
@@ -219,18 +248,93 @@ class AtvvSession(
             listener.onStatus("没有完整的 ATVV 语音服务，已停止。")
             return
         }
-        enableNotify(current, controlChar)
+        listener.onStatus(AtvvSubscribe.subscribing)
+        try {
+            enableNotify(current, controlChar)
+        } catch (ex: Exception) {
+            reportCallbackFailure(ex)
+        }
     }
 
     @SuppressLint("MissingPermission")
     private fun enableNotify(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-        gatt.setCharacteristicNotification(characteristic, true)
+        var privileged = false
+        var localOk = false
+        try {
+            localOk = gatt.setCharacteristicNotification(characteristic, true)
+        } catch (ex: SecurityException) {
+            privileged = AtvvSubscribe.isPrivilegedDenial(ex.message)
+            listener.onStatus("注册通知被系统拒绝：${ex.message ?: ex.javaClass.simpleName}")
+        }
         val cccd = characteristic.getDescriptor(CCCD)
         if (cccd == null) {
             listener.onStatus("语音特征没有 CCCD。")
             return
         }
-        writeDescriptor(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        var wrote = false
+        try {
+            wrote = writeDescriptor(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        } catch (ex: SecurityException) {
+            privileged = privileged || AtvvSubscribe.isPrivilegedDenial(ex.message)
+            listener.onStatus("写入通知开关被系统拒绝：${ex.message ?: ex.javaClass.simpleName}")
+        }
+        if (wrote && localOk) return
+        if (wrote) {
+            listener.onStatus(AtvvSubscribe.cccdWithoutLocalRegister)
+            return
+        }
+        val plan = AtvvSubscribe.afterFailure(subscribeAttempt, privileged)
+        listener.onStatus(plan.message)
+        if (privileged && !plan.refreshAndRetry) listener.onAtvvUnavailable()
+        if (plan.refreshAndRetry) {
+            subscribeAttempt += 1
+            refreshAndReconnect(gatt)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun refreshAndReconnect(gatt: BluetoothGatt) {
+        refreshing = true
+        try {
+            val refresh = gatt.javaClass.getMethod("refresh")
+            refresh.isAccessible = true
+            refresh.invoke(gatt)
+        } catch (_: Exception) {
+            listener.onStatus("这台系统没有 GATT 缓存刷新接口，仍会断开并重连一次。")
+        }
+        try {
+            gatt.disconnect()
+        } catch (_: Exception) {
+            refreshing = false
+            listener.onStatus(AtvvSubscribe.afterFailure(subscribeAttempt, true).message)
+            return
+        }
+        main.postDelayed({
+            if (refreshing && !closed) {
+                refreshing = false
+                listener.onStatus(AtvvSubscribe.afterFailure(subscribeAttempt, true).message)
+            }
+        }, 5_000)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openGatt() {
+        gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+    }
+
+    private fun reportCallbackFailure(ex: Exception) {
+        val privileged = ex is SecurityException && AtvvSubscribe.isPrivilegedDenial(ex.message)
+        if (privileged) {
+            val plan = AtvvSubscribe.afterFailure(subscribeAttempt, true)
+            listener.onStatus(plan.message)
+            val current = gatt
+            if (plan.refreshAndRetry && current != null) {
+                subscribeAttempt += 1
+                refreshAndReconnect(current)
+            }
+            return
+        }
+        listener.onStatus("蓝牙回调失败：${ex.message ?: ex.javaClass.simpleName}")
     }
 
     private fun onValue(uuid: UUID, value: ByteArray) {
@@ -340,9 +444,9 @@ class AtvvSession(
     }
 
     @SuppressLint("MissingPermission")
-    private fun writeDescriptor(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, value: ByteArray) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            gatt.writeDescriptor(descriptor, value)
+    private fun writeDescriptor(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, value: ByteArray): Boolean {
+        return if (Build.VERSION.SDK_INT >= 33) {
+            gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
             descriptor.value = value

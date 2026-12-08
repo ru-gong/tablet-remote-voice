@@ -10,10 +10,10 @@ While 网易 UU remotes a Mac, the Android tablet and a Xiaomi Bluetooth Remote 
 
 | 部分 | 标签 | 说明 |
 | --- | --- | --- |
-| Android 平板应用 `app/` | **0.1.0**（`versionCode` 1） | 包名 `dev.rugong.tabletremotevoice` |
-| Mac 接收端 `mac/` | **0.1.16**（`CFBundleVersion` 8） | 显示名「平板遥控语音接收端」。这是当前核对过的接收端，替换了快照里的 0.1.0 Mac 树 |
+| Android 平板应用 `app/` | **0.1.11**（`versionCode` 12） | 包名 `dev.rugong.tabletremotevoice`。含 `shell/AtvvShellMain` 与 `127.0.0.1:14764` |
+| Mac 接收端 `mac/` | **0.1.16**（`CFBundleVersion` 8） | 显示名「平板遥控语音接收端」。右 Option 基线，未随平板源码改动 |
 | TLS 中继 `relay/` | 无独立 versionName | 只开 TLS。代码里的默认端口是 **47631** |
-| 共享协议 `protocol/` | 与平板、中继一起编译 | Kotlin。Mac 另有 Swift 编解码，多了按键帧 |
+| 共享协议 `protocol/` | 与平板 0.1.11、中继一起编译 | Kotlin 含流类型 8（确认键 → vk 36）、`ShellLink` `127.0.0.1:14764`、写阻塞 12 秒。Mac 仍用自己的 Swift 编解码发右 Option |
 
 Mac 0.1.16 核对过的行为：
 
@@ -55,17 +55,14 @@ Helper 用 `scripts/start-atvv-shell.sh` 启动：`setsid`、忽略 SIGHUP、设
 
 本程序不修改系统默认输入或输出设备。不要为了这条链路去安装 BlackHole；代码里若看到该名字，只表示机器上已经有这只设备时的后备，不是安装步骤。
 
-### 源码和现场路径差在哪里
+### 平板 0.1.11 和 helper
 
-核对过的语音路径依赖已安装 APK 里的 `dev.rugong.tabletremotevoice.shell.AtvvShellMain`，以及 Mac 能解码的按键帧（Swift 流类型 8）。
+`app/` 是 **0.1.11**（`versionCode` 12）。`./gradlew :app:assembleDebug` 打出的包里就有 `dev.rugong.tabletremotevoice.shell.AtvvShellMain`。`scripts/start-atvv-shell.sh` 和 `scripts/atvv-shell-loop.sh` 启动的就是这个类。
 
-当前签入的 `app/` 与 `protocol/` 来自较早的部署快照（平板 **0.1.0**）：
-
-- GATT 写在应用进程的 `AtvvSession` 里，没有 `AtvvShellMain`，也没有监听 `127.0.0.1:14764`
-- Kotlin 流类型只有 1–7，没有确认键帧
-- `protocol` 里的 `TypelessChord` 仍描述 Control+Option+Shift+F19。Mac 0.1.16 **不使用**这组和弦
-
-中继只转发不透明负载，不解析流类型 8，所以后来的平板只要发出 Mac 0.1.16 认识的帧，就可以用这棵树里的中继和接收端。用本树 `./gradlew :app:assembleDebug` 打出来的是 0.1.0，里面没有 helper 类。`scripts/start-atvv-shell.sh` 是给**已经装有该类的平板包**用的。
+- 点「开始监听」后，`ShellAudioBridge` 只在 `127.0.0.1:14764` 上听。应用进程不再自己去订 ATVV，避免和 uid 2000 的助手抢同一条 GATT。
+- 确认键由 `ConfirmEnter` 编成流类型 8、macOS virtual key 36。中继原样转发。Mac 0.1.16 发出 Return。
+- 平板 `RelayClient` 与 Mac 一样：写阻塞约 12 秒就重连，状态文案是「中继没有响应，正在重连。」
+- `protocol` 里的 `TypelessChord` 仍描述 Control+Option+Shift+F19。Mac 0.1.16 **不使用**这组和弦，语音开始和结束由接收端自己点右 Option。
 
 ## 构建
 
@@ -101,6 +98,6 @@ cd mac && swift test
 
 This is a GPL-3.0-only monorepo. The checked-in Mac receiver is **0.1.16** (build 8): Confirm frames become Return (virtual key 36); a relay write that stalls for about 12 seconds reconnects, with TCP keepalive, an application ping, and the status 「中继没有响应，正在重连。」; Typeless is toggled with **Right Option only**.
 
-The checked-in Android app is the **0.1.0** snapshot (`dev.rugong.tabletremotevoice`). It speaks ATVV inside the app process. It does not contain `AtvvShellMain` or a listener on `127.0.0.1:14764`, and its Kotlin codec has no key frame. The helper scripts in `scripts/` are the detached uid-2000 supervisor (`setsid`, ignore `SIGHUP`, restart loop) for an installed APK that does contain that class. After the tablet reboots, run `scripts/start-atvv-shell.sh` once over USB.
+The checked-in Android app is **0.1.11** (`versionCode` 12, `dev.rugong.tabletremotevoice`). It includes `AtvvShellMain`, a loopback listener on `127.0.0.1:14764`, confirm-key frames (stream type 8, virtual key 36), and the same 12-second relay write-stall reconnect. The helper scripts in `scripts/` are the detached uid-2000 supervisor (`setsid`, ignore `SIGHUP`, restart loop) for that class inside the APK this tree builds. After the tablet reboots, run `scripts/start-atvv-shell.sh` once over USB.
 
 Both clients dial out to a TLS relay. Set the host, port, and token locally. Never commit a real token. Do not change the system default audio devices, and do not install BlackHole for this path. See `docs/runtime.en.md`.

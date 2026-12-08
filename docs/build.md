@@ -34,9 +34,9 @@ export ANDROID_HOME="$HOME/Android/Sdk"
 ./gradlew :app:assembleDebug
 ```
 
-产物在 `app/build/outputs/apk/debug/`。`*.apk` 被 git 忽略。包名 `dev.rugong.tabletremotevoice`，`versionName` **0.1.0**，`versionCode` 1。
+产物在 `app/build/outputs/apk/debug/`。`*.apk` 被 git 忽略。包名 `dev.rugong.tabletremotevoice`，`versionName` **0.1.11**，`versionCode` **12**。
 
-这个 APK 不含 `AtvvShellMain`。安装它不能配合 `scripts/start-atvv-shell.sh` 完成 uid 2000 拾音。见 [runtime.zh.md](runtime.zh.md)。
+这个 APK 含有 `dev.rugong.tabletremotevoice.shell.AtvvShellMain`。安装后用 [helper.md](helper.md) 里的 `scripts/start-atvv-shell.sh` 做 uid 2000 拾音。
 
 ## Mac
 

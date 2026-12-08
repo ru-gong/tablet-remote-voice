@@ -5,6 +5,7 @@ package dev.rugong.tabletremotevoice.protocol
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -12,6 +13,31 @@ import org.junit.jupiter.api.Test
 class AtvvTest {
     private val fallback = byteArrayOf(0x0B, 1, 0, 0, 3, 0, 120, 0, 0)
     private val standard = byteArrayOf(0x0B, 1, 0, 2, 3, 0, 120, 0, 0)
+
+    @Test
+    fun privilegedNotifyIsAHardLimitAndTabletMicIsTheFallback() {
+        assertEquals(Atvv.SERVICE_UUID, AtvvSubscribe.RESTRICTED_NOTE)
+        val denied = AtvvSubscribe.afterFailure(attempt = 0, privileged = true)
+        assertFalse(denied.refreshAndRetry)
+        assertTrue(denied.message.contains("BLUETOOTH_PRIVILEGED"))
+        assertTrue(denied.message.contains("AB5E0001"))
+        assertTrue(denied.message.contains("平板麦克风"))
+        assertFalse(denied.message.contains("马上再点"))
+        assertFalse(AtvvSubscribe.afterFailure(attempt = 1, privileged = true).refreshAndRetry)
+        assertFalse(AtvvSubscribe.afterFailure(attempt = 0, privileged = false).refreshAndRetry)
+        assertTrue(AtvvSubscribe.isPrivilegedDenial("Neither user 10277 nor current process has android.permission.BLUETOOTH_PRIVILEGED"))
+        assertFalse(AtvvSubscribe.isPrivilegedDenial("status 133"))
+        assertEquals(VoiceSource.REMOTE_ATVV, VoiceInput.source(atvvReady = true, fallbackEnabled = true))
+        assertEquals(VoiceSource.TABLET_MIC, VoiceInput.source(atvvReady = false, fallbackEnabled = true))
+        assertEquals(VoiceSource.NONE, VoiceInput.source(atvvReady = false, fallbackEnabled = false))
+        val mic = VoiceSource.TABLET_MIC
+        assertEquals(TalkEdge.START, VoiceInput.talkEdge(HidPolicy.KEYCODE_F5, keyUp = false, repeatCount = 0, fromRemote = true, source = mic))
+        assertEquals(TalkEdge.STOP, VoiceInput.talkEdge(HidPolicy.KEYCODE_F5, keyUp = true, repeatCount = 0, fromRemote = true, source = mic))
+        assertNull(VoiceInput.talkEdge(HidPolicy.KEYCODE_F5, keyUp = false, repeatCount = 1, fromRemote = true, source = mic))
+        assertNull(VoiceInput.talkEdge(HidPolicy.KEYCODE_F5, keyUp = false, repeatCount = 0, fromRemote = false, source = mic))
+        assertNull(VoiceInput.talkEdge(19, keyUp = false, repeatCount = 0, fromRemote = true, source = mic))
+        assertNull(VoiceInput.talkEdge(HidPolicy.KEYCODE_F5, keyUp = false, repeatCount = 0, fromRemote = true, source = VoiceSource.REMOTE_ATVV))
+    }
 
     @Test
     fun capabilityRequestAndLayouts() {
@@ -85,15 +111,41 @@ class AtvvTest {
         assertTrue(VoiceHoldAction.button(true) in actions)
         assertTrue(VoiceHoldAction.beginHold in actions)
         assertTrue(VoiceHoldAction.streamStarted in actions)
+        assertTrue(VoiceHoldAction.openMicrophone in actions)
         val hold = VoiceHold(audioEnabled = true)
         hold.control(byteArrayOf(0x08))
         hold.control(byteArrayOf(0x04, 0, 2, 7))
-        val failure = hold.control(byteArrayOf(0x04, 0, 2, 9))
-        assertEquals(HoldKind.FAILURE, failure.single().kind)
+        assertTrue(hold.control(byteArrayOf(0x04, 0, 2, 9)).isEmpty())
+        assertEquals(9, hold.sessionId)
+        assertTrue(hold.streaming)
         val badCodec = VoiceHold(audioEnabled = true)
         badCodec.control(byteArrayOf(0x08))
         assertEquals(HoldKind.FAILURE, badCodec.control(byteArrayOf(0x04, 0, 9, 7)).single().kind)
         assertTrue(badCodec.microphoneMayBeOpen)
+    }
+
+    @Test
+    fun audioStartWithoutPressStillOpensMic() {
+        val hold = VoiceHold(audioEnabled = true)
+        assertEquals(
+            listOf(
+                VoiceHoldAction.button(true),
+                VoiceHoldAction.beginHold,
+                VoiceHoldAction.openMicrophone,
+                VoiceHoldAction.streamStarted,
+            ),
+            hold.control(byteArrayOf(0x04, 0x03, 0x02, 0x07)),
+        )
+        assertEquals(7, hold.sessionId)
+        assertTrue(hold.control(byteArrayOf(0x04, 0x00, 0x02, 0x00)).isEmpty())
+        assertEquals(0, hold.sessionId)
+        assertTrue(hold.streaming)
+        assertEquals(
+            listOf(VoiceHoldAction.button(false), VoiceHoldAction.streamEnded, VoiceHoldAction.closeMicrophone(0)),
+            hold.control(byteArrayOf(0x00)),
+        )
+        assertEquals("127.0.0.1", ShellLink.HOST)
+        assertEquals(14764, ShellLink.PORT)
     }
 
     @Test

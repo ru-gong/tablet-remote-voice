@@ -3,6 +3,7 @@
 package dev.rugong.tabletremotevoice.net
 
 import dev.rugong.tabletremotevoice.protocol.IdentityVerdict
+import dev.rugong.tabletremotevoice.protocol.RelayLiveness
 import dev.rugong.tabletremotevoice.protocol.RelayCodec
 import dev.rugong.tabletremotevoice.protocol.RelayDecode
 import dev.rugong.tabletremotevoice.protocol.RelayMessage
@@ -10,7 +11,9 @@ import dev.rugong.tabletremotevoice.protocol.RelayRole
 import dev.rugong.tabletremotevoice.protocol.RelaySettings
 import dev.rugong.tabletremotevoice.protocol.StreamCodec
 import dev.rugong.tabletremotevoice.protocol.StreamMessage
+import java.io.FileDescriptor
 import java.io.InputStream
+import java.net.Socket
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
@@ -70,6 +73,11 @@ class RelayClient(
     @Volatile
     private var outbound = dev.rugong.tabletremotevoice.protocol.OutboundQueue()
 
+    @Volatile
+    private var writeStartedAtMs = 0L
+
+    private val probeFrame = RelayCodec.encode(RelayMessage.Data(StreamCodec.encode(StreamMessage.Ping)))
+
     private fun loop() {
         var delay = 1_000L
         while (running) {
@@ -107,11 +115,14 @@ class RelayClient(
             }
         }
         socket.soTimeout = 0
+        armDeadPeerTimeout(socket)
         val mine = dev.rugong.tabletremotevoice.protocol.OutboundQueue()
         outbound = mine
         connected = true
         val writer = Thread({ writeLoop(socket, mine) }, "relay-writer")
+        val watch = Thread({ watchLoop(socket) }, "relay-watch")
         writer.start()
+        watch.start()
         sendVoice(
             StreamMessage.Hello(
                 verdict = verdict,
@@ -136,8 +147,10 @@ class RelayClient(
             }
         }
         connected = false
+        if (running) onStatus(RelayLiveness.RETRY_STATUS)
         runCatching { socket.close() }
         writer.join(500)
+        watch.join(500)
     }
 
     private fun connectSocket(): SSLSocket {
@@ -160,21 +173,100 @@ class RelayClient(
     private fun writeLoop(socket: SSLSocket, mine: dev.rugong.tabletremotevoice.protocol.OutboundQueue) {
         try {
             val output = socket.getOutputStream()
+            var lastProbe = System.currentTimeMillis()
             while (running && current === socket && !socket.isClosed) {
-                val frame = mine.poll()
+                val now = System.currentTimeMillis()
+                val frame = mine.poll() ?: if (now - lastProbe >= RelayLiveness.PROBE_INTERVAL_MS) {
+                    lastProbe = now
+                    probeFrame
+                } else {
+                    null
+                }
                 if (frame == null) {
-                    sleep(5)
+                    sleep(200)
                     continue
                 }
+                writeStartedAtMs = now
                 output.write(frame)
                 output.flush()
+                writeStartedAtMs = 0L
             }
         } catch (_: Exception) {
-            if (current === socket) {
-                connected = false
-                runCatching { socket.close() }
-            }
+            failSocket(socket)
         }
+    }
+
+    private fun watchLoop(socket: SSLSocket) {
+        while (running && current === socket && !socket.isClosed) {
+            if (RelayLiveness.writeStalled(writeStartedAtMs, System.currentTimeMillis())) {
+                failSocket(socket)
+                return
+            }
+            sleep(500)
+        }
+    }
+
+    private fun failSocket(socket: SSLSocket) {
+        if (current !== socket) return
+        connected = false
+        writeStartedAtMs = 0L
+        onStatus(RelayLiveness.RETRY_STATUS)
+        runCatching { socket.close() }
+    }
+
+    private fun armDeadPeerTimeout(socket: SSLSocket) {
+        socket.keepAlive = true
+        val fd = fileDescriptor(socket) ?: return
+        // Linux TCP: KEEPIDLE 4, KEEPINTVL 5, KEEPCNT 6, USER_TIMEOUT 18 (milliseconds).
+        setTcp(fd, 4, 15)
+        setTcp(fd, 5, 5)
+        setTcp(fd, 6, 3)
+        setTcp(fd, 18, RelayLiveness.WRITE_STALL_MS.toInt())
+    }
+
+    private fun setTcp(fd: FileDescriptor, option: Int, value: Int) {
+        try {
+            val os = Class.forName("android.system.Os")
+            val method = os.getMethod(
+                "setsockoptInt",
+                FileDescriptor::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+            )
+            method.invoke(null, fd, 6, option, value)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun fileDescriptor(socket: SSLSocket): FileDescriptor? {
+        val direct = descriptorOf(socket)
+        if (direct != null) return direct
+        var type: Class<*>? = socket.javaClass
+        while (type != null) {
+            for (field in type.declaredFields) {
+                field.isAccessible = true
+                val value = try {
+                    field.get(socket)
+                } catch (_: Exception) {
+                    null
+                }
+                if (value is Socket && value !== socket) {
+                    descriptorOf(value)?.let { return it }
+                }
+                if (value is FileDescriptor) return value
+            }
+            type = type.superclass
+        }
+        return null
+    }
+
+    private fun descriptorOf(socket: Socket): FileDescriptor? = try {
+        val method = Socket::class.java.getDeclaredMethod("getFileDescriptor\$")
+        method.isAccessible = true
+        method.invoke(socket) as? FileDescriptor
+    } catch (_: Exception) {
+        null
     }
 
     private fun sleep(ms: Long) {

@@ -37,9 +37,7 @@ Voice
 
 ### Confirm → Return
 
-Mac 0.1.16 hands a keyboard event whose code is 36 to `KeyInjector.postReturn`. 36 is the macOS Return key. Without Accessibility permission the receiver does not post the key.
-
-The checked-in Android 0.1.0 Kotlin codec has stream types 1–7 only, so an APK built from this tree does not emit the confirm frame. The receiver implements that frame. The relay forwards application payloads without interpreting type 8.
+Tablet 0.1.11 encodes the remote’s confirm key (Android DPAD_CENTER or ENTER) as a stream type 8 keyboard event with code 36. The relay forwards that payload unchanged. Mac 0.1.16 hands it to `KeyInjector.postReturn`. 36 is the macOS Return key. Without Accessibility permission the receiver does not post the key.
 
 ### Voice → Right Option and the virtual mic
 
@@ -100,6 +98,11 @@ See [helper.md](helper.md).
 
 ## What this tree’s tablet module actually builds
 
-`app/` is 0.1.0. `VoiceCaptureService` opens `AtvvSession` in the app process and sends start / audio / stop. Mac 0.1.16 treats start and stop as the Typeless Right Option session. This module has no helper class, no port 14764, and no confirm-key frame.
+`app/` is **0.1.11** (`versionCode` 12):
 
-In-process GATT is not the path verified on the target HyperOS tablet. The verified capture path is the uid-2000 helper. The scripts are here so that procedure has a home in the repo. Building `:app` from this tree does not create that helper.
+- `shell/AtvvShellMain.kt` runs ATVV GATT as uid 2000 and connects to `127.0.0.1:14764`
+- `ShellAudioBridge` binds that loopback port only. After 开始监听, the app process does not subscribe to ATVV itself
+- Voice is still start / audio / stop. Mac 0.1.16 turns start and stop into the Typeless Right Option session
+- Confirm is stream type 8. A tablet relay write stalled for about 12 seconds shows 「中继没有响应，正在重连。」
+
+The Kotlin `TypelessChord` in `protocol` is still Control+Option+Shift+F19. The Mac receiver does not use that chord.

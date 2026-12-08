@@ -38,9 +38,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rugong.tabletremotevoice.Hub
+import dev.rugong.tabletremotevoice.MappingStore
+import dev.rugong.tabletremotevoice.protocol.KeyPreset
+import dev.rugong.tabletremotevoice.protocol.RemoteButton
 
 private val Ink = Color(0xFF121410)
 private val Card = Color(0xFF1C2118)
@@ -63,6 +67,7 @@ fun HomeScreen(
     initialRelayToken: String,
     initialRelayPin: String,
     onRelay: (String, String, String, String) -> Unit,
+    onUseTabletMic: () -> Unit,
     onStart: () -> Unit,
     onStartAddress: (String) -> Unit,
     onStop: () -> Unit,
@@ -181,6 +186,31 @@ fun HomeScreen(
                         fontSize = 13.sp,
                     )
                 }
+                if (state.shellReady) {
+                    Section("遥控器麦克风") {
+                        Text("Shell 助手已连上。按住遥控器右上角语音键，声音从遥控器麦克风送出。", color = Paper)
+                    }
+                } else if (state.running || state.atvvBlocked) {
+                    Section("遥控器麦克风") {
+                        Text(
+                            "普通应用订不上 AB5E0001。先点「开始监听」，再在电脑上运行 scripts/start-atvv-shell.sh。助手连上后这里会变成「已连上」。",
+                            color = Paper,
+                        )
+                        if (state.tabletMicFallback) {
+                            Text(
+                                "语音键现在改用平板麦克风。UU 全屏时请打开上面的无障碍服务，否则收不到这个键。",
+                                color = Muted,
+                            )
+                        } else {
+                            Button(
+                                onClick = onUseTabletMic,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color(0xFF1A1408)),
+                            ) { Text("改用平板麦克风") }
+                        }
+                    }
+                }
+                MappingSection(state)
                 Section("未验证固件") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("A.7.0.7 诊断", modifier = Modifier.weight(1f), color = Paper)
@@ -226,6 +256,77 @@ fun HomeScreen(
                 }
                 Spacer(Modifier.height(12.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun MappingSection(state: Hub.State) {
+    val context = LocalContext.current
+    var schemeName by rememberSaveable { mutableStateOf("") }
+    var schemeText by rememberSaveable { mutableStateOf("") }
+    Section("遥控器按键映射") {
+        Text(state.bindingLine, color = Paper)
+        Text(
+            "先选遥控器上的一个键，再选 Mac 上的目标。启用后这些键不会作用在平板上，会送到正在远程的电脑。右上角语音键仍然只听写。",
+            color = Muted,
+            fontSize = 13.sp,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (state.mappingEnabled) "映射已启用" else "映射未启用", modifier = Modifier.weight(1f), color = Paper)
+            Switch(checked = state.mappingEnabled, onCheckedChange = { MappingStore.setEnabled(context, it) })
+        }
+        listOf(
+            listOf(RemoteButton.POWER, RemoteButton.MICROPHONE),
+            listOf(RemoteButton.UP),
+            listOf(RemoteButton.LEFT, RemoteButton.OK, RemoteButton.RIGHT),
+            listOf(RemoteButton.DOWN),
+            listOf(RemoteButton.BACK, RemoteButton.HOME, RemoteButton.MENU),
+            listOf(RemoteButton.VOLUME_DOWN, RemoteButton.VOLUME_UP, RemoteButton.TV),
+        ).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { button ->
+                    val selected = state.selectedButton == button.id
+                    OutlinedButton(onClick = { MappingStore.select(button) }) {
+                        Text(if (selected) "【${button.title}】" else button.title)
+                    }
+                }
+            }
+        }
+        Text("当前方案：${state.activeScheme}", color = Paper)
+        state.schemeNames.forEach { name ->
+            OutlinedButton(onClick = { MappingStore.useScheme(context, name) }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (name == state.activeScheme) "正在使用 · $name" else name)
+            }
+        }
+        OutlinedTextField(
+            value = schemeName,
+            onValueChange = { schemeName = it.take(32) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("新方案名称") },
+            singleLine = true,
+        )
+        Button(onClick = { MappingStore.saveScheme(context, schemeName) }, modifier = Modifier.fillMaxWidth()) {
+            Text("把当前映射存成方案")
+        }
+        KeyPreset.all.forEach { preset ->
+            OutlinedButton(onClick = { MappingStore.setPreset(context, preset.id) }, modifier = Modifier.fillMaxWidth()) {
+                Text(preset.title)
+            }
+        }
+        Button(onClick = { MappingStore.setCapturing(true) }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (state.capturingShortcut) "正在录入，请按一个键" else "键盘录入")
+        }
+        OutlinedTextField(
+            value = schemeText,
+            onValueChange = { schemeText = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("方案文本，可复制或粘贴") },
+            minLines = 3,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { schemeText = MappingStore.exportText(context) }) { Text("导出") }
+            OutlinedButton(onClick = { MappingStore.importText(context, schemeText) }) { Text("导入") }
         }
     }
 }

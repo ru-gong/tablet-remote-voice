@@ -8,7 +8,7 @@ dev.rugong.tabletremotevoice.shell.AtvvShellMain
 
 `app_process` 不会走 `ActivityThread.main()`。helper 必须在碰到 `BluetoothAdapter` 之前自己装上 `BluetoothServiceManager`。就绪日志里应能看到 uid 2000，而不是停在「蓝牙未打开」。
 
-本树的 `app/` 0.1.0 **没有**这个类。下面的脚本是给已经安装、并且 APK 里含有该类的包用的。`pm path dev.rugong.tabletremotevoice` 必须能解析到那个 APK。
+这个类在本树的 `app/` **0.1.11**（`versionCode` 12）里，会打进 debug APK。脚本通过 `pm path dev.rugong.tabletremotevoice` 找到已安装的那个包。先安装本树编出来的 APK，再跑启动脚本。
 
 ## 启动
 

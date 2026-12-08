@@ -8,17 +8,34 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import dev.rugong.tabletremotevoice.Hub
+import dev.rugong.tabletremotevoice.MappingStore
 import dev.rugong.tabletremotevoice.Prefs
+import dev.rugong.tabletremotevoice.VoiceKeyBus
 import dev.rugong.tabletremotevoice.protocol.RelayCodec
+import dev.rugong.tabletremotevoice.protocol.TalkEdge
+import dev.rugong.tabletremotevoice.protocol.VoiceInput
 import dev.rugong.tabletremotevoice.capture.VoiceCaptureService
 import dev.rugong.tabletremotevoice.isolation.RemoteKeyIsolationService
 
 class MainActivity : ComponentActivity() {
+    private val micPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            Prefs.setTabletMicFallback(this, true)
+            Hub.atvvReady = false
+            Hub.log("已改用平板麦克风。按住遥控器语音键说话。UU 在前台时请先打开无障碍服务。")
+        } else {
+            Hub.log("没有麦克风权限，无法改用平板麦克风。遥控器麦克风仍然被系统禁止。")
+        }
+    }
+
     private val permissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { granted ->
@@ -33,8 +50,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val relay = Prefs.relaySettings(this)
+        MappingStore.load(this)
         Hub.update {
-            copy(diagnostic = Prefs.diagnostic(this@MainActivity), relay = relay.describe())
+            copy(
+                diagnostic = Prefs.diagnostic(this@MainActivity),
+                relay = relay.describe(),
+                tabletMicFallback = Prefs.tabletMicFallback(this@MainActivity),
+            )
         }
         setContent {
             HomeScreen(
@@ -54,6 +76,16 @@ class MainActivity : ComponentActivity() {
                 initialRelayToken = relay.token,
                 initialRelayPin = relay.certSha256,
                 onRelay = { host, port, token, pin -> Prefs.setRelay(this, host, port, token, pin) },
+                onUseTabletMic = {
+                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        Prefs.setTabletMicFallback(this, true)
+                        Hub.log("已改用平板麦克风。按住遥控器语音键说话。UU 在前台时请先打开无障碍服务。")
+                    } else {
+                        micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
                 onStart = {
                     if (!hasBluetooth()) {
                         requestNeededPermissions()
@@ -66,6 +98,39 @@ class MainActivity : ComponentActivity() {
                 onStop = { VoiceCaptureService.stop(this) },
             )
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (Hub.state.value.capturingShortcut && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val device = event.device
+            val remote = device != null && (
+                device.vendorId == dev.rugong.tabletremotevoice.protocol.Rc003Profile.VENDOR_ID ||
+                    dev.rugong.tabletremotevoice.protocol.HidPolicy.nameLooksLikeRc003(device.name)
+                )
+            if (!remote) {
+                MappingStore.capture(
+                    this,
+                    event.keyCode,
+                    event.isCtrlPressed,
+                    event.isAltPressed,
+                    event.isShiftPressed,
+                    event.isMetaPressed,
+                )
+                return true
+            }
+        }
+        val edge = VoiceInput.talkEdge(
+            keyCode = event.keyCode,
+            keyUp = event.action == KeyEvent.ACTION_UP,
+            repeatCount = event.repeatCount,
+            fromRemote = true,
+            source = VoiceInput.source(Hub.atvvReady || Hub.shellReady, Prefs.tabletMicFallback(this)),
+        )
+        if (edge != null) {
+            VoiceKeyBus.voiceKey(edge == TalkEdge.START)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onResume() {

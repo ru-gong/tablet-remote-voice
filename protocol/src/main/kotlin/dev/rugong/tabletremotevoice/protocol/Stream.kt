@@ -19,6 +19,7 @@ enum class StreamType(val code: Int) {
     STOP(5),
     PING(6),
     PONG(7),
+    KEYS(8),
     ;
 
     companion object {
@@ -54,6 +55,7 @@ sealed interface StreamMessage {
     data class Start(val atvvSession: Int, val sampleRate: Int, val channels: Int) : StreamMessage
     data class Audio(val sequence: Long, val sampleRate: Int, val channels: Int, val pcm: ShortArray) : StreamMessage
     data class Stop(val atvvSession: Int, val lastSequence: Long) : StreamMessage
+    data class Keys(val events: List<MappedEvent>) : StreamMessage
     data object Ping : StreamMessage
     data object Pong : StreamMessage
 }
@@ -101,6 +103,7 @@ object StreamCodec {
         is StreamMessage.Start -> StreamType.START
         is StreamMessage.Audio -> StreamType.AUDIO
         is StreamMessage.Stop -> StreamType.STOP
+        is StreamMessage.Keys -> StreamType.KEYS
         StreamMessage.Ping -> StreamType.PING
         StreamMessage.Pong -> StreamType.PONG
     }
@@ -153,10 +156,22 @@ object StreamCodec {
             for (sample in message.pcm) buf.putShort(sample)
             buf.array()
         }
-        is StreamMessage.Stop -> {
+        is             StreamMessage.Stop -> {
             val buf = ByteBuffer.allocate(1 + 4).order(ByteOrder.BIG_ENDIAN)
             buf.put(message.atvvSession.toByte())
             buf.putInt(message.lastSequence.toInt())
+            buf.array()
+        }
+        is StreamMessage.Keys -> {
+            require(message.events.size in 1..12)
+            val buf = ByteBuffer.allocate(1 + message.events.size * 6).order(ByteOrder.BIG_ENDIAN)
+            buf.put(message.events.size.toByte())
+            message.events.forEach { event ->
+                buf.put(if (event.kind == MappedKind.KEYBOARD) 1 else 2)
+                buf.put(if (event.down) 1 else 0)
+                buf.putShort(event.code.toShort())
+                buf.putShort(event.flags.toShort())
+            }
             buf.array()
         }
         StreamMessage.Ping, StreamMessage.Pong -> ByteArray(0)
@@ -214,6 +229,27 @@ object StreamCodec {
                 val session = buf.get().toInt() and 0xFF
                 val last = buf.int.toLong() and 0xFFFFFFFFL
                 StreamMessage.Stop(session, last)
+            }
+            StreamType.KEYS -> {
+                require(body.isNotEmpty())
+                val count = buf.get().toInt() and 0xFF
+                require(count in 1..12 && body.size == 1 + count * 6)
+                val events = List(count) {
+                    val kind = when (buf.get().toInt() and 0xFF) {
+                        1 -> MappedKind.KEYBOARD
+                        2 -> MappedKind.SYSTEM
+                        else -> throw IllegalArgumentException("key kind")
+                    }
+                    val down = when (buf.get().toInt() and 0xFF) {
+                        1 -> true
+                        0 -> false
+                        else -> throw IllegalArgumentException("key edge")
+                    }
+                    val code = buf.short.toInt() and 0xFFFF
+                    val flags = buf.short.toInt() and 0xFFFF
+                    MappedEvent(kind, down, code, flags)
+                }
+                StreamMessage.Keys(events)
             }
             StreamType.PING -> {
                 require(body.isEmpty())

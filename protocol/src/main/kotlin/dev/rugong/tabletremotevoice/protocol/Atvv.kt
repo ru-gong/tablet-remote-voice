@@ -6,6 +6,16 @@
 
 package dev.rugong.tabletremotevoice.protocol
 
+object ShellLink {
+    /**
+     * Loopback TCP. The app listens and the uid-2000 helper connects.
+     * An abstract unix socket is denied: shell cannot connectto untrusted_app.
+     * Bind this address only. Never 0.0.0.0.
+     */
+    const val HOST = "127.0.0.1"
+    const val PORT = 14764
+}
+
 object Atvv {
     const val SERVICE_UUID = "ab5e0001-5a21-4f05-bc7d-af01f617b664"
     const val TRANSMIT_UUID = "ab5e0002-5a21-4f05-bc7d-af01f617b664"
@@ -29,6 +39,59 @@ object Atvv {
     fun validCapabilities(data: ByteArray): Boolean {
         if (data.size != 9) return false
         return supportedCapabilities.any { it.contentEquals(data) }
+    }
+}
+
+/**
+ * Android's GattService marks every handle under this service as restricted.
+ * registerForNotification and descriptor writes then throw BLUETOOTH_PRIVILEGED.
+ * A normal app cannot be granted that permission. Identity reads use DIS and still work.
+ */
+object AtvvSubscribe {
+    const val RESTRICTED_NOTE = Atvv.SERVICE_UUID
+    const val subscribing = "身份已通过，正在订阅遥控器麦克风。"
+    const val cccdWithoutLocalRegister =
+        "已向遥控器写入通知开关，但系统没有允许本应用注册通知。若按住语音键仍无反应，就是系统把通知拦住了。"
+
+    data class FailurePlan(val refreshAndRetry: Boolean, val message: String)
+
+    fun isPrivilegedDenial(message: String?): Boolean =
+        message?.contains("BLUETOOTH_PRIVILEGED") == true
+
+    fun afterFailure(attempt: Int, privileged: Boolean): FailurePlan {
+        if (!privileged) {
+            return FailurePlan(false, "订阅遥控器语音通知失败。身份已经读到，但通知没有订上。")
+        }
+        return FailurePlan(
+            false,
+            "这台系统不允许普通应用订阅遥控器语音服务 AB5E0001（BLUETOOTH_PRIVILEGED）。清缓存、重连、断开系统 HID 都不能持久生效，系统会把 HOGP 立刻接回去。点「改用平板麦克风」后，同一个语音键改用平板麦克风把声音送进 Typeless。UU 在前台时要先打开无障碍服务，否则收不到这个键。",
+        )
+    }
+}
+
+enum class VoiceSource { REMOTE_ATVV, TABLET_MIC, NONE }
+
+enum class TalkEdge { START, STOP }
+
+object VoiceInput {
+    fun source(atvvReady: Boolean, fallbackEnabled: Boolean): VoiceSource = when {
+        atvvReady -> VoiceSource.REMOTE_ATVV
+        fallbackEnabled -> VoiceSource.TABLET_MIC
+        else -> VoiceSource.NONE
+    }
+
+    /** F5 from the remote starts or stops the tablet mic only after ATVV subscription is impossible. */
+    fun talkEdge(
+        keyCode: Int,
+        keyUp: Boolean,
+        repeatCount: Int,
+        fromRemote: Boolean,
+        source: VoiceSource,
+    ): TalkEdge? {
+        if (source != VoiceSource.TABLET_MIC || !fromRemote || keyCode != HidPolicy.KEYCODE_F5 || repeatCount > 0) {
+            return null
+        }
+        return if (keyUp) TalkEdge.STOP else TalkEdge.START
     }
 }
 
@@ -162,8 +225,11 @@ class VoiceHold(private val audioEnabled: Boolean) {
         }
         val session = data[3].toInt() and 0xFF
         if (streaming) {
-            return if (session == sessionId) emptyList()
-            else listOf(VoiceHoldAction.failure("语音会话在按住期间改变。"))
+            // A.7.0.6 on Android has sent a second AUDIO_START (04 00 02 00)
+            // after the first (04 03 02 07). Keep the mic open and remember the
+            // latest session id for MIC_CLOSE. Do not reset the decoder.
+            sessionId = session
+            return emptyList()
         }
         val actions = mutableListOf<VoiceHoldAction>()
         if (!held) {
@@ -171,9 +237,11 @@ class VoiceHold(private val audioEnabled: Boolean) {
             actions += VoiceHoldAction.button(true)
             actions += VoiceHoldAction.beginHold
         }
+        val needOpen = audioEnabled && !microphoneMayBeOpen
         sessionId = session
         microphoneMayBeOpen = true
         streaming = true
+        if (needOpen) actions += VoiceHoldAction.openMicrophone
         if (audioEnabled) actions += VoiceHoldAction.streamStarted
         return actions
     }

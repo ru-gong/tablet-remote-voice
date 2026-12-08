@@ -82,4 +82,13 @@ class RelayTest {
         assertTrue(blank.describe().contains("未配置"))
         assertTrue(RelaySettings("47.107.156.105", 47631, "local-only").configured)
     }
+
+    @Test
+    fun halfOpenWriteIsNotStillConnected() {
+        assertFalse(RelayLiveness.writeStalled(0L, 20_000L))
+        assertFalse(RelayLiveness.writeStalled(1_000L, 1_000L + RelayLiveness.WRITE_STALL_MS - 1))
+        assertTrue(RelayLiveness.writeStalled(1_000L, 1_000L + RelayLiveness.WRITE_STALL_MS))
+        assertTrue(RelayLiveness.RETRY_STATUS.contains("正在重连"))
+        assertFalse(RelayLiveness.RETRY_STATUS.contains("已连上"))
+    }
 }

@@ -27,6 +27,16 @@ data class RelaySettings(
     }
 }
 
+object RelayLiveness {
+    /** A write that is still blocked after this long is a half-open relay socket. */
+    const val WRITE_STALL_MS = 12_000L
+    const val PROBE_INTERVAL_MS = 10_000L
+    const val RETRY_STATUS = "中继没有响应，正在重连。"
+
+    fun writeStalled(writeStartedAtMs: Long, nowMs: Long): Boolean =
+        writeStartedAtMs > 0L && nowMs - writeStartedAtMs >= WRITE_STALL_MS
+}
+
 object RelayPolicy {
     const val persistsToDisk = false
 

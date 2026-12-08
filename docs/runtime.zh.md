@@ -37,9 +37,7 @@ ATVV 服务、写特征、音频通知和控制通知的常量在 `protocol` 的
 
 ### 确认键 → 回车
 
-Mac 0.1.16 把「键盘、按下或松开、码为 36」的按键帧交给 `KeyInjector.postReturn`。36 是 macOS 的 Return，不是数字键盘回车，也不是通用键位映射。没有辅助功能权限时不发键，并在界面说明。
-
-平板快照 0.1.0 的 Kotlin 协议还没有流类型 8，所以这份源码编出来的应用不会发出确认键帧。接收端已经按这个帧实现。中继不解析该类型，原样转发应用数据。
+平板 0.1.11 把遥控器确认键（Android 上的 DPAD_CENTER / ENTER）编成流类型 8 的键盘事件，码为 36，经中继原样转发。Mac 0.1.16 把这类帧交给 `KeyInjector.postReturn`。36 是 macOS 的 Return，不是数字键盘回车。没有辅助功能权限时不发键，并在界面说明。
 
 ### 语音键 → 右 Option + 虚拟麦
 
@@ -101,13 +99,14 @@ Typeless 自己监听右 Option。它从虚拟输入「遥控器麦克风」识�
 
 ## 本树实际编出来的平板
 
-`app/` 是 0.1.0：
+`app/` 是 **0.1.11**（`versionCode` 12）：
 
-- `VoiceCaptureService` 在应用进程里创建 `AtvvSession`，自己做 GATT
-- 语音键按下后发送流的开始 / 音频 / 结束（类型 3 / 4 / 5），Mac 0.1.16 会把开始和结束当成 Typeless 的右 Option 会话
-- 没有 helper 类，没有 14764，没有确认键帧
+- `shell/AtvvShellMain.kt` 在 uid 2000 里做 ATVV GATT，连回环 `127.0.0.1:14764`
+- `ShellAudioBridge` 只绑定该 loopback 端口。开始监听后，应用不再自己订阅 GATT
+- 语音帧仍是开始 / 音频 / 结束。Mac 0.1.16 把开始和结束当成 Typeless 的右 Option 会话
+- 确认键走流类型 8。平板侧写阻塞超过约 12 秒时，状态为「中继没有响应，正在重连。」
 
-在目标 HyperOS 上，应用进程里的 GATT 订阅并不是已经核对过的路径。核对过的拾音路径是 uid 2000 的 helper。本树把 helper 的启动脚本和 Mac 0.1.16 一起放进来，是为了让运行说明和现场脚本有落点；它不能把 0.1.0 的 APK 变成那个 helper。
+`protocol` 里的 `TypelessChord` 仍是 Control+Option+Shift+F19。接收端不读这组和弦。
 
 ## HID
 

@@ -12,8 +12,8 @@ android {
         applicationId = "dev.rugong.tabletremotevoice"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 12
+        versionName = "0.1.11"
     }
 
     buildTypes {
